@@ -1,0 +1,368 @@
+# Copyright (c) OpenMMLab. All rights reserved.
+import argparse
+import json
+from collections import defaultdict
+import matplotlib
+matplotlib.use('TkAgg')  # 这里可以根据你的需求选择其他后端，比如Qt5Agg、Agg等
+import matplotlib.pyplot as plt
+import numpy as np
+import seaborn as sns
+
+
+def cal_train_time(log_dicts, args):
+    for i, log_dict in enumerate(log_dicts):
+        print(f'{"-" * 5}Analyze train time of {args.json_logs[i]}{"-" * 5}')
+        all_times = []
+        for epoch in log_dict.keys():
+            if args.include_outliers:
+                all_times.append(log_dict[epoch]['time'])
+            else:
+                all_times.append(log_dict[epoch]['time'][1:])
+        if not all_times:
+            raise KeyError(
+                'Please reduce the log interval in the config so that'
+                'interval is less than iterations of one epoch.')
+        epoch_ave_time = np.array(list(map(lambda x: np.mean(x), all_times)))
+        slowest_epoch = epoch_ave_time.argmax()
+        fastest_epoch = epoch_ave_time.argmin()
+        std_over_epoch = epoch_ave_time.std()
+        print(f'slowest epoch {slowest_epoch + 1}, '
+              f'average time is {epoch_ave_time[slowest_epoch]:.4f} s/iter')
+        print(f'fastest epoch {fastest_epoch + 1}, '
+              f'average time is {epoch_ave_time[fastest_epoch]:.4f} s/iter')
+        print(f'time std over epochs is {std_over_epoch:.4f}')
+        print(f'average iter time: {np.mean(epoch_ave_time):.4f} s/iter\n')
+
+
+def plot_curve(log_dicts, args):
+    if args.backend is not None:
+        plt.switch_backend(args.backend)
+    sns.set_style(args.style)
+    # if legend is None, use {filename}_{key} as legend
+    legend = args.legend
+    if legend is None:
+        legend = []
+        for json_log in args.json_logs:
+            for metric in args.keys:
+                legend.append(f'{json_log}_{metric}')
+    assert len(legend) == (len(args.json_logs) * len(args.keys))
+    metrics = args.keys
+    # Parse figsize if provided, otherwise use default (6, 6)
+    if args.figsize:
+        try:
+            width, height = map(float, args.figsize.split('*'))
+            plt.figure(figsize=(width, height))
+        except:
+            print("Warning: Invalid figsize format. Use 'widthxheight' (e.g., '8x6'). Using default (6, 6).")
+            plt.figure(figsize=(6, 6))
+    else:
+        plt.figure(figsize=(6, 6))
+
+    # TODO: support dynamic eval interval(e.g. RTMDet) when plotting mAP.
+    num_metrics = len(metrics)
+    for i, log_dict in enumerate(log_dicts):
+        epochs = list(log_dict.keys())
+        for j, metric in enumerate(metrics):
+            print(f'plot curve of {args.json_logs[i]}, metric is {metric}')
+            if metric not in log_dict[epochs[int(args.eval_interval) - 1]]:
+                if 'mAP' in metric:
+                    raise KeyError(
+                        f'{args.json_logs[i]} does not contain metric '
+                        f'{metric}. Please check if "--no-validate" is '
+                        'specified when you trained the model. Or check '
+                        f'if the eval_interval {args.eval_interval} in args '
+                        'is equal to the eval_interval during training.')
+                raise KeyError(
+                    f'{args.json_logs[i]} does not contain metric {metric}. '
+                    'Please reduce the log interval in the config so that '
+                    'interval is less than iterations of one epoch.')
+            # 设置新罗马字体和字号
+            plt.rcParams['font.family'] = 'serif'
+            plt.rcParams['font.serif'] = 'Times New Roman'
+            plt.rcParams['font.size'] = 15  # 根据需要调整字号
+            plt.rcParams['font.weight'] = 'bold'  # 加粗设置
+            plt.rcParams['axes.labelweight'] = 'bold'
+
+            if 'mAP' in metric:
+                xs = []
+                ys = []
+                for epoch in epochs:
+                    ys += log_dict[epoch][metric]
+                    if log_dict[epoch][metric]:
+                        xs += [epoch]
+                plt.xlabel('epoch')
+                # plt.plot(xs, ys, label=legend[i * num_metrics + j], marker='o')
+                # 设置线条样式
+                linestyle = 'solid'  # 默认实线
+                if args.linestyle:
+                    if i < len(args.linestyle):
+                        linestyle = args.linestyle[i]
+                
+                # 设置虚线样式
+                dashes = None
+                if linestyle in ['dashed', 'dashdot', 'dotted']:
+                    if args.dash_pattern:
+                        # 解析自定义虚线模式
+                        try:
+                            pattern_parts = [int(x) for x in args.dash_pattern.split(',')]
+                            if len(pattern_parts) == 2:
+                                dashes = tuple(pattern_parts)
+                            elif len(pattern_parts) == 4 and linestyle == 'dashdot':
+                                dashes = tuple(pattern_parts)
+                            else:
+                                print(f"Warning: Invalid dash pattern '{args.dash_pattern}' for {linestyle}. Using default.")
+                                dashes = None
+                        except ValueError:
+                            print(f"Warning: Invalid dash pattern '{args.dash_pattern}'. Using default.")
+                            dashes = None
+                    
+                    # 如果没有自定义模式，使用默认值
+                    if dashes is None:
+                        if linestyle == 'dashed':
+                            dashes = (5, 5)
+                        elif linestyle == 'dashdot':
+                            dashes = (3, 5, 1, 5)
+                        elif linestyle == 'dotted':
+                            dashes = (1, 1)
+                
+                # 设置线条颜色
+                color = None  # 默认颜色
+                if args.color:
+                    if i < len(args.color):
+                        color = args.color[i]
+                
+                # 设置线条粗细
+                linewidth = 1  # 默认粗细
+                if args.linewidth:
+                    if i < len(args.linewidth):
+                        linewidth = args.linewidth[i]
+                
+                if dashes is not None:
+                    plt.plot(xs, ys, label=legend[i * num_metrics + j], marker='o',
+                            linestyle=linestyle, dashes=dashes, color=color, linewidth=linewidth)
+                else:
+                    plt.plot(xs, ys, label=legend[i * num_metrics + j], marker='o',
+                            linestyle=linestyle, color=color, linewidth=linewidth)
+            else:
+                xs = []
+                ys = []
+                for epoch in epochs:
+                    iters = log_dict[epoch]['step']
+                    xs.append(np.array(iters))
+                    ys.append(np.array(log_dict[epoch][metric][:len(iters)]))
+                xs = np.concatenate(xs)
+                ys = np.concatenate(ys)
+                # optional smoothing by moving average
+                if args.smooth and args.smooth > 1 and ys.size > 0:
+                    k = int(args.smooth)
+                    k = max(1, k)
+                    # use pandas rolling mean to avoid edge distortion
+                    import pandas as pd
+                    ys_series = pd.Series(ys)
+                    ys = ys_series.rolling(window=k, center=True, min_periods=1).mean().values
+                plt.xlabel('iter')
+                # plt.plot(
+                #     xs, ys, label=legend[i * num_metrics + j], linewidth=0.5)
+                # plt.plot(
+                #     xs, ys, label=legend[i * num_metrics + j], linewidth=1)
+                # 设置线条样式
+                linestyle = 'solid'  # 默认实线
+                if args.linestyle:
+                    if i < len(args.linestyle):
+                        linestyle = args.linestyle[i]
+                
+                # 设置虚线样式
+                dashes = None
+                if linestyle in ['dashed', 'dashdot', 'dotted']:
+                    if args.dash_pattern:
+                        # 解析自定义虚线模式
+                        try:
+                            pattern_parts = [int(x) for x in args.dash_pattern.split(',')]
+                            if len(pattern_parts) == 2:
+                                dashes = tuple(pattern_parts)
+                            elif len(pattern_parts) == 4 and linestyle == 'dashdot':
+                                dashes = tuple(pattern_parts)
+                            else:
+                                print(f"Warning: Invalid dash pattern '{args.dash_pattern}' for {linestyle}. Using default.")
+                                dashes = None
+                        except ValueError:
+                            print(f"Warning: Invalid dash pattern '{args.dash_pattern}'. Using default.")
+                            dashes = None
+                    
+                    # 如果没有自定义模式，使用默认值
+                    if dashes is None:
+                        if linestyle == 'dashed':
+                            dashes = (5, 5)
+                        elif linestyle == 'dashdot':
+                            dashes = (3, 5, 1, 5)
+                        elif linestyle == 'dotted':
+                            dashes = (1, 1)
+                
+                # 设置线条颜色
+                color = None  # 默认颜色
+                if args.color:
+                    if i < len(args.color):
+                        color = args.color[i]
+                
+                # 设置线条粗细
+                linewidth = 1  # 默认粗细
+                if args.linewidth:
+                    if i < len(args.linewidth):
+                        linewidth = args.linewidth[i]
+                
+                if dashes is not None:
+                    plt.plot(
+                        xs, ys, label=legend[i * num_metrics + j], linewidth=linewidth,
+                        linestyle=linestyle, dashes=dashes, color=color)
+                else:
+                    plt.plot(
+                        xs, ys, label=legend[i * num_metrics + j], linewidth=linewidth,
+                        linestyle=linestyle, color=color)
+                # todo 绘制阴影图
+                # 计算均值和标准差
+                # mean = np.mean(ys)
+                # std = np.std(ys)
+                # plt.fill_between(xs, ys - 0.3*std, ys + 0.3*std, alpha=0.3)
+            plt.legend()
+        if args.title is not None:
+            plt.title(args.title)
+    if args.out is None:
+        plt.show()
+    else:
+        print(f'save curve to: {args.out}')
+        plt.savefig(args.out, dpi=args.dpi)
+        plt.cla()
+
+
+def add_plot_parser(subparsers):
+    parser_plt = subparsers.add_parser(
+        'plot_curve', help='parser for plotting curves')
+    parser_plt.add_argument(
+        'json_logs',
+        type=str,
+        nargs='+',
+        help='path of train log in json format')
+    parser_plt.add_argument(
+        '--keys',
+        type=str,
+        nargs='+',
+        default=['bbox_mAP'],
+        help='the metric that you want to plot')
+    parser_plt.add_argument(
+        '--start-epoch',
+        type=str,
+        default='1',
+        help='the epoch that you want to start')
+    parser_plt.add_argument(
+        '--eval-interval',
+        type=str,
+        default='1',
+        help='the eval interval when training')
+    parser_plt.add_argument('--title', type=str, help='title of figure')
+    parser_plt.add_argument(
+        '--legend',
+        type=str,
+        nargs='+',
+        default=None,
+        help='legend of each plot')
+    parser_plt.add_argument(
+        '--backend', type=str, default=None, help='backend of plt')
+    parser_plt.add_argument(
+        '--style', type=str, default='white', help='style of plt')
+    parser_plt.add_argument('--out', type=str, default=None)
+    parser_plt.add_argument(
+        '--smooth', type=int, default=1,
+        help='moving average window for smoothing (>=1, 1 means no smooth)')
+    parser_plt.add_argument(
+        '--dpi', type=int, default=300,
+        help='dpi used when saving the figure')
+    parser_plt.add_argument(
+        '--figsize', type=str, default=None,
+        help='figure size in the format of "widthxheight" (e.g., "8*6")')
+    parser_plt.add_argument(
+        '--linestyle', type=str, nargs='+', default=None,
+        help='line style for each plot: solid, dashed, dashdot, dotted (e.g., "solid dashed dotted")')
+    parser_plt.add_argument(
+        '--dash-pattern', type=str, default=None,
+        help='custom dash pattern in format "dash_length,gap_length" or "dash1,gap1,dash2,gap2" for dashdot (e.g., "10,5" or "5,3,1,3")')
+    parser_plt.add_argument(
+        '--color', type=str, nargs='+', default=None,
+        help='line color for each plot: color names (e.g., "red blue green") or hex codes (e.g., "#FF0000 #0000FF")')
+    parser_plt.add_argument(
+        '--linewidth', type=float, nargs='+', default=None,
+        help='line width for each plot (e.g., "2.0 1.5 3.0 2.5")')
+
+
+def add_time_parser(subparsers):
+    parser_time = subparsers.add_parser(
+        'cal_train_time',
+        help='parser for computing the average time per training iteration')
+    parser_time.add_argument(
+        'json_logs',
+        type=str,
+        nargs='+',
+        help='path of train log in json format')
+    parser_time.add_argument(
+        '--include-outliers',
+        action='store_true',
+        help='include the first value of every epoch when computing '
+        'the average time')
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description='Analyze Json Log')
+    # currently only support plot curve and calculate average train time
+    subparsers = parser.add_subparsers(dest='task', help='task parser')
+    add_plot_parser(subparsers)
+    add_time_parser(subparsers)
+    args = parser.parse_args()
+    return args
+
+
+def load_json_logs(json_logs):
+    # load and convert json_logs to log_dict, key is epoch, value is a sub dict
+    # keys of sub dict is different metrics, e.g. memory, bbox_mAP
+    # value of sub dict is a list of corresponding values of all iterations
+    log_dicts = [dict() for _ in json_logs]
+    for json_log, log_dict in zip(json_logs, log_dicts):
+        with open(json_log, 'r') as log_file:
+            epoch = 1
+            for i, line in enumerate(log_file):
+                log = json.loads(line.strip())
+                val_flag = False
+                # skip lines only contains one key
+                if not len(log) > 1:
+                    continue
+
+                if epoch not in log_dict:
+                    log_dict[epoch] = defaultdict(list)
+
+                for k, v in log.items():
+                    if '/' in k:
+                        log_dict[epoch][k.split('/')[-1]].append(v)
+                        val_flag = True
+                    elif val_flag:
+                        continue
+                    else:
+                        log_dict[epoch][k].append(v)
+
+                if 'epoch' in log.keys():
+                    epoch = log['epoch']
+
+    return log_dicts
+
+
+def main():
+    args = parse_args()
+
+    json_logs = args.json_logs
+    for json_log in json_logs:
+        assert json_log.endswith('.json')
+
+    log_dicts = load_json_logs(json_logs)
+
+    eval(args.task)(log_dicts, args)
+
+
+if __name__ == '__main__':
+    main()

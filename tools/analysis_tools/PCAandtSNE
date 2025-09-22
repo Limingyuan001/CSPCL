@@ -1,0 +1,120 @@
+# Generate two 300x256 feature sets over 15 classes and plot 4 charts:
+# Row 1: t-SNE — (Left) random init features; (Right) structured features (intra-class cosine ~0.7, repelled class centroids)
+# Row 2: PCA — (Left) random init features; (Right) structured features
+
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.decomposition import PCA
+from sklearn.manifold import TSNE
+
+rng = np.random.default_rng(42)
+
+N = 300
+D = 256
+C = 15
+n_per_class = N // C
+
+# ---------- Helper functions ----------
+def l2_normalize(X, axis=1, eps=1e-8):
+    n = np.linalg.norm(X, axis=axis, keepdims=True)
+    return X / np.clip(n, eps, None)
+
+def sample_repelled_centroids(c, d, pool_size=2000, seed=0):
+    """Greedy farthest-first selection of unit centroids on the hypersphere to repel classes."""
+    rng_local = np.random.default_rng(seed)
+    pool = rng_local.normal(size=(pool_size, d))
+    pool = l2_normalize(pool, axis=1)
+    chosen = [pool[rng_local.integers(pool_size)]]
+    for _ in range(1, c):
+        sims = pool @ np.vstack(chosen).T  # (pool_size, k)
+        max_sim = np.max(np.abs(sims), axis=1)  # discourage both positive/negative alignment
+        idx = np.argmin(max_sim)
+        chosen.append(pool[idx])
+    return np.vstack(chosen)
+
+def make_structured_dataset(n_per_class, d, centroids, target_cos=0.7, seed=1):
+    """For each centroid c, generate n_per_class samples with expected cosine ~target_cos to c."""
+    rng_local = np.random.default_rng(seed)
+    X_list = []
+    y_list = []
+    a = target_cos
+    b = np.sqrt(max(1.0 - a*a, 1e-8))
+    for cls, c in enumerate(centroids):
+        # Build an orthonormal basis where the first axis is c
+        # For efficiency, just generate random noise and project out c
+        for _ in range(n_per_class):
+            # random direction for orthogonal noise
+            e = rng_local.normal(size=d)
+            e = e - (e @ c) * c  # make orthogonal to c
+            if np.linalg.norm(e) < 1e-8:
+                e = rng_local.normal(size=d)
+                e = e - (e @ c) * c
+            e = e / np.linalg.norm(e)
+            x = a * c + b * e
+            # small jitter
+            x += 0.02 * rng_local.normal(size=d)
+            x = x / np.linalg.norm(x)
+            X_list.append(x)
+            y_list.append(cls)
+    return np.vstack(X_list), np.array(y_list)
+
+# ---------- Dataset A: random initialized features ----------
+# Random features without class structure; then assign labels evenly (for coloring only).
+X_rand = rng.normal(size=(N, D))
+X_rand = l2_normalize(X_rand, axis=1)
+y_rand = np.repeat(np.arange(C), n_per_class)
+
+# ---------- Dataset B: structured with intra-class cosine ~0.7 and repelled centroids ----------
+centroids = sample_repelled_centroids(C, D, pool_size=3000, seed=7)
+X_struct, y_struct = make_structured_dataset(n_per_class, D, centroids, target_cos=0.7, seed=9)
+
+# ---------- Compute t-SNE and PCA for both datasets ----------
+tsne = TSNE(n_components=2, random_state=42, perplexity=30, n_iter=750)
+X_rand_tsne = tsne.fit_transform(X_rand)
+X_struct_tsne = tsne.fit_transform(X_struct)
+
+pca = PCA(n_components=2, random_state=42)
+X_rand_pca = pca.fit_transform(X_rand)
+X_struct_pca = pca.fit_transform(X_struct)
+
+# ---------- Plotting (4 separate figures as requested) ----------
+def plot_scatter(X2, y, title):
+    plt.figure(figsize=(6,5))
+    plt.scatter(X2[:,0], X2[:,1], c=y, s=20)
+    plt.title(title)
+    plt.xlabel("Dim 1")
+    plt.ylabel("Dim 2")
+    plt.tight_layout()
+    plt.show()
+
+# Row 1: t-SNE
+plot_scatter(X_rand_tsne, y_rand, "t-SNE — Randomly Initialized 300×256 (15 classes)")
+plot_scatter(X_struct_tsne, y_struct, "t-SNE — Structured (intra-class cos≈0.7, repelled centroids)")
+
+# Row 2: PCA
+plot_scatter(X_rand_pca, y_rand, "PCA — Randomly Initialized 300×256 (15 classes)")
+plot_scatter(X_struct_pca, y_struct, "PCA — Structured (intra-class cos≈0.7, repelled centroids)")
+
+# Additionally, compute and print quick diagnostics for the structured set
+# to confirm intra-class cosine ~0.7 (average) and low inter-class similarity.
+def avg_cosine_intra_inter(X, y):
+    # compute class means and average within-class cosine to centroid
+    classes = np.unique(y)
+    Xn = l2_normalize(X, axis=1)
+    cents = np.vstack([l2_normalize(Xn[y==cls].mean(axis=0, keepdims=True))[0] for cls in classes])
+    # intra-class mean cosine
+    intra = []
+    for cls in classes:
+        dots = (Xn[y==cls] @ cents[cls])
+        intra.append(dots.mean())
+    intra_mean = float(np.mean(intra))
+    # inter-class centroid cosine (off-diagonal)
+    M = cents @ cents.T
+    inter = M - np.eye(len(classes))
+    inter_mean = float(np.mean(inter))
+    return intra_mean, inter_mean
+
+intra_mean, inter_mean = avg_cosine_intra_inter(X_struct, y_struct)
+
+print(f"Structured set diagnostics — mean intra-class cosine ≈ {intra_mean:.3f}, "
+      f"mean inter-class centroid cosine ≈ {inter_mean:.3f}")
